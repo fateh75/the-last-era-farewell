@@ -26,7 +26,11 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 
-SQLITE_PATH = Path(__file__).parent / "passes.db"
+SQLITE_PATH = (
+    Path("/tmp/passes.db")
+    if os.getenv("VERCEL")
+    else Path(__file__).parent / "passes.db"
+)
 _DB_INITIALIZED = False
 
 app = FastAPI(title="The Last Era Farewell — Pass Desk API")
@@ -107,14 +111,9 @@ def init_db():
 
 @app.middleware("http")
 async def ensure_db_ready(request, call_next):
-    if request.url.path != "/api/health":
+    if request.url.path not in ("/", "/api/health"):
         init_db()
     return await call_next(request)
-
-
-@app.on_event("startup")
-def on_startup():
-    init_db()
 
 
 def compute_signature(serial: str, name: str, purchase_date: str) -> str:
@@ -191,9 +190,17 @@ class ScanRequest(BaseModel):
     code: str = Field(..., min_length=1)
 
 
+@app.get("/")
+def root():
+    return {"status": "ok", "service": "the-last-era-farewell-api"}
+
+
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "database": "postgres" if is_postgres() else "sqlite",
+    }
 
 
 @app.post("/api/auth/login")
