@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: the-last-era-farewell-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: ORGANIZER_PIN
+        value: "0526"
+      - key: PASS_SIGNING_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        value: "*"
