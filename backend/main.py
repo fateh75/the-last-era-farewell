@@ -1,9 +1,10 @@
+import base64
 import hashlib
 import hmac
 import json
 import os
-import secrets
 import sqlite3
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,7 +27,7 @@ CORS_ORIGINS = [
 ]
 
 SQLITE_PATH = Path(__file__).parent / "passes.db"
-ACTIVE_SESSIONS: set[str] = set()
+_DB_INITIALIZED = False
 
 app = FastAPI(title="The Last Era Farewell — Pass Desk API")
 
@@ -66,6 +67,9 @@ def get_db():
 
 
 def init_db():
+    global _DB_INITIALIZED
+    if _DB_INITIALIZED:
+        return
     with get_db() as (conn, _):
         cur = conn.cursor()
         if is_postgres():
@@ -98,6 +102,14 @@ def init_db():
                 )
                 """
             )
+    _DB_INITIALIZED = True
+
+
+@app.middleware("http")
+async def ensure_db_ready(request, call_next):
+    if request.url.path != "/api/health":
+        init_db()
+    return await call_next(request)
 
 
 @app.on_event("startup")
@@ -135,11 +147,33 @@ def row_to_dict(row, cursor) -> dict:
     return data
 
 
+def create_session_token() -> str:
+    exp = int(time.time()) + 60 * 60 * 24 * 7  # 7 days
+    payload = str(exp).encode("utf-8")
+    sig = hmac.new(SIGNING_SECRET.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    raw = f"{exp}.{sig}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def verify_session_token(token: str) -> bool:
+    try:
+        decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
+        exp_str, sig = decoded.split(".", 1)
+        if int(exp_str) < int(time.time()):
+            return False
+        expected = hmac.new(
+            SIGNING_SECRET.encode("utf-8"), exp_str.encode("utf-8"), hashlib.sha256
+        ).hexdigest()
+        return hmac.compare_digest(sig, expected)
+    except Exception:
+        return False
+
+
 def require_organizer(authorization: Optional[str] = Header(default=None)):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Organizer authentication required")
     token = authorization.removeprefix("Bearer ").strip()
-    if token not in ACTIVE_SESSIONS:
+    if not verify_session_token(token):
         raise HTTPException(status_code=401, detail="Invalid or expired organizer session")
     return token
 
@@ -166,14 +200,12 @@ def health():
 def login(body: PinRequest):
     if not hmac.compare_digest(body.pin.strip(), ORGANIZER_PIN):
         raise HTTPException(status_code=401, detail="Incorrect organizer PIN")
-    token = secrets.token_urlsafe(32)
-    ACTIVE_SESSIONS.add(token)
+    token = create_session_token()
     return {"token": token, "message": "Welcome, organizer"}
 
 
 @app.post("/api/auth/logout")
-def logout(token: str = Depends(require_organizer)):
-    ACTIVE_SESSIONS.discard(token)
+def logout(_: str = Depends(require_organizer)):
     return {"ok": True}
 
 
